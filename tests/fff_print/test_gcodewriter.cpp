@@ -21,6 +21,7 @@
 #include <limits>
 #include "libslic3r/BeltGCodeWriter.hpp"
 #include "libslic3r/BeltTransform.hpp"
+#include "libslic3r/GCode/MachineFrameTransform.hpp"
 #include "libslic3r/GCodeReader.hpp"
 #include "libslic3r/PrintConfig.hpp"
 
@@ -61,6 +62,144 @@ TEST_CASE("Belt machine coordinates retain a non-45-degree slicing angle", "[GCo
     REQUIRE_THAT(machine.x(), Catch::Matchers::WithinAbs(4., 1e-9));
     REQUIRE_THAT(machine.y(), Catch::Matchers::WithinAbs(3. / std::sin(Geometry::deg2rad(30.)), 1e-9));
     REQUIRE_THAT(machine.z(), Catch::Matchers::WithinAbs(10. + 3. / std::tan(Geometry::deg2rad(30.)), 1e-9));
+}
+
+namespace {
+
+// Belt writer wired up the way GCode.cpp does it: back-transform, machine-frame
+// transform and axis remap all fed from the same config.
+std::unique_ptr<BeltGCodeWriter> make_belt_writer(const PrintConfig &config)
+{
+    auto writer = std::make_unique<BeltGCodeWriter>();
+    writer->set_belt_back_transform(config);
+    writer->set_machine_frame_transform(config);
+    writer->set_axis_remap(int(config.gcode_remap_x.value),
+                           int(config.gcode_remap_y.value),
+                           int(config.gcode_remap_z.value));
+    writer->set_build_volume_max(MachineFrameTransform::build_volume_max(config));
+    return writer;
+}
+
+// apply_axis_remap() is protected on GCodeWriter (only movement methods call it);
+// expose it so the matrix form can be checked against it directly.
+struct RemapProbeWriter : public GCodeWriter
+{
+    using GCodeWriter::apply_axis_remap;
+};
+
+// A G-code axis remap plus which emitted axis then carries the belt and the gantry.
+struct BeltRemapCase
+{
+    RemapAxis   rx, ry, rz;
+    int         belt, gantry;
+    const char *name;
+};
+
+PrintConfig belt_config_30deg(RemapAxis rx, RemapAxis ry, RemapAxis rz)
+{
+    PrintConfig config;
+    config.belt_printer.value               = true;
+    config.belt_slice_rotation.value        = BeltRotationAxis::X;
+    config.belt_slice_rotation_angle.value  = 30.;
+    config.belt_slice_rotation_global.value = true;
+    config.belt_frame_tilt_decouple.value   = false; // machine frame follows the belt tilt
+    config.gcode_back_transform.value       = true;
+    config.gcode_remap_x.value              = rx;
+    config.gcode_remap_y.value              = ry;
+    config.gcode_remap_z.value              = rz;
+    config.printable_area.values            = { Vec2d(0., 0.), Vec2d(250., 0.),
+                                                Vec2d(250., 250.), Vec2d(0., 250.) };
+    config.printable_height.value           = 1000.;
+    return config;
+}
+
+} // namespace
+
+// The belt axis must advance once per layer and stay put while the nozzle moves
+// within a layer, whichever machine axis the remap puts it on.  Encoding the remapped
+// axis roles into the machine-frame transform instead leaks in-layer motion into the
+// belt by cos(2a)/sin(a), which is zero at exactly 45 degrees — hence 30 degrees here,
+// since a 45-degree check passes either way.
+TEST_CASE("Belt travel depends only on the layer for any G-code axis remap", "[GCodeWriter][belt]")
+{
+    const double sin_a = std::sin(Geometry::deg2rad(30.));
+    const double cot_a = 1. / std::tan(Geometry::deg2rad(30.));
+
+    const BeltRemapCase c = GENERATE(
+        // Conventional belt swap: machine Y is the tilted gantry, machine Z the belt.
+        BeltRemapCase{ RemapAxis::RevX, RemapAxis::PosZ, RemapAxis::PosY, 2, 1, "conventional (Rev X / +Z / +Y)" },
+        BeltRemapCase{ RemapAxis::PosX, RemapAxis::PosZ, RemapAxis::PosY, 2, 1, "unmirrored (+X / +Z / +Y)" },
+        // Identity remap: machine Z is the tilted gantry, machine Y the belt.
+        BeltRemapCase{ RemapAxis::PosX, RemapAxis::PosY, RemapAxis::PosZ, 1, 2, "identity (+X / +Y / +Z)" });
+    INFO("remap: " << c.name);
+
+    const PrintConfig config = belt_config_30deg(c.rx, c.ry, c.rz);
+    auto writer = make_belt_writer(config);
+
+    // Two points in the same slicing layer, far apart within it.
+    const double layer_z = 5.;
+    const Vec3d  a = writer->to_machine_coords(Vec3d( 10., 20., layer_z));
+    const Vec3d  b = writer->to_machine_coords(Vec3d(-30., 60., layer_z));
+
+    // Belt travel is fixed by the layer alone: z / sin(a), here 10mm at layer_z = 5.
+    CHECK_THAT(a[c.belt], Catch::Matchers::WithinAbs(layer_z / sin_a, 1e-9));
+    CHECK_THAT(b[c.belt], Catch::Matchers::WithinAbs(layer_z / sin_a, 1e-9));
+
+    // The gantry axis carries the in-layer motion: -y + z*cot(a).
+    CHECK_THAT(a[c.gantry], Catch::Matchers::WithinAbs(-20. + layer_z * cot_a, 1e-9));
+    CHECK_THAT(b[c.gantry], Catch::Matchers::WithinAbs(-60. + layer_z * cot_a, 1e-9));
+
+    // One layer up, the belt advances by layer_height / sin(a) and nothing else does.
+    const Vec3d up = writer->to_machine_coords(Vec3d(10., 20., layer_z + 0.2));
+    CHECK_THAT(up[c.belt] - a[c.belt], Catch::Matchers::WithinAbs(0.2 / sin_a, 1e-9));
+    CHECK_THAT(up[c.gantry] - a[c.gantry], Catch::Matchers::WithinAbs(0.2 * cot_a, 1e-9));
+}
+
+// Pins the exact machine coordinates the shipped belt profiles produce, including the
+// Rev X mirror about the build volume.
+TEST_CASE("Belt machine coordinates follow the shipped profile convention", "[GCodeWriter][belt]")
+{
+    const PrintConfig config = belt_config_30deg(RemapAxis::RevX, RemapAxis::PosZ, RemapAxis::PosY);
+    auto writer = make_belt_writer(config);
+
+    // Feed the writer the slicing-frame image of a known model point, as the
+    // pre-slice mesh rotation would.
+    const Vec3d model(4., 10., 3.);
+    const Vec3d machine = writer->to_machine_coords(
+        BeltTransformPipeline::build_forward_transform(config) * model);
+
+    // X mirrors about the 250mm bed, Y is the gantry (height / sin 30), Z is the
+    // belt (belt travel + height * cot 30).
+    CHECK_THAT(machine.x(), Catch::Matchers::WithinAbs(250. - 4., 1e-9));
+    CHECK_THAT(machine.y(), Catch::Matchers::WithinAbs(3. / std::sin(Geometry::deg2rad(30.)), 1e-9));
+    CHECK_THAT(machine.z(), Catch::Matchers::WithinAbs(10. + 3. / std::tan(Geometry::deg2rad(30.)), 1e-9));
+}
+
+// MachineFrameTransform::gcode_axis_remap() is the matrix form of the writer's
+// per-point GCodeWriter::apply_axis_remap(); the machine-frame transform and the belt
+// preview both rely on the two being the same mapping.
+TEST_CASE("The matrix form of the G-code axis remap matches the per-point remap", "[GCodeWriter][belt]")
+{
+    PrintConfig config = belt_config_30deg(RemapAxis::PosX, RemapAxis::PosY, RemapAxis::PosZ);
+    const Vec3d probe(7., -13., 21.);
+
+    RemapProbeWriter writer;
+    writer.set_build_volume_max(MachineFrameTransform::build_volume_max(config));
+
+    for (int rx = 0; rx < 9; ++rx)
+        for (int ry = 0; ry < 9; ++ry)
+            for (int rz = 0; rz < 9; ++rz) {
+                config.gcode_remap_x.value = RemapAxis(rx);
+                config.gcode_remap_y.value = RemapAxis(ry);
+                config.gcode_remap_z.value = RemapAxis(rz);
+                writer.set_axis_remap(rx, ry, rz);
+
+                const Vec3d per_point = writer.apply_axis_remap(probe);
+                const Vec3d as_matrix = MachineFrameTransform::gcode_axis_remap(config) * probe;
+
+                INFO("remap = (" << rx << ", " << ry << ", " << rz << ")");
+                CHECK_THAT((per_point - as_matrix).norm(), Catch::Matchers::WithinAbs(0., 1e-9));
+            }
 }
 
 // Arrange on a finite bed, not an unbounded InfiniteBed: the latter places items
@@ -916,10 +1055,20 @@ SCENARIO("Belt: the first travel does not lift through the uninitialised origin"
         belt_config.belt_preslice_global.value       = true;
         belt_config.belt_frame_tilt_decouple.value   = false;
         belt_config.belt_frame_tilt_angle.value      = 45.0;
+        // The conventional belt swap every shipped belt profile uses: machine Y is
+        // the tilted gantry, machine Z the belt. Without it the writer would run on
+        // the identity remap, which describes a different machine (Z as the gantry)
+        // and puts the gantry on the axis this test does not look at.
+        belt_config.gcode_remap_x.value              = RemapAxis::PosX;
+        belt_config.gcode_remap_y.value              = RemapAxis::PosZ;
+        belt_config.gcode_remap_z.value              = RemapAxis::PosY;
 
         BeltGCodeWriter writer;
         writer.set_machine_frame_transform(belt_config);
         writer.set_belt_back_transform(belt_config);
+        writer.set_axis_remap(int(belt_config.gcode_remap_x.value),
+                              int(belt_config.gcode_remap_y.value),
+                              int(belt_config.gcode_remap_z.value));
 
         std::vector<unsigned int> extruder_ids { 0 };
         writer.set_extruders(extruder_ids);
@@ -938,11 +1087,12 @@ SCENARIO("Belt: the first travel does not lift through the uninitialised origin"
             // Defer a z-hop, exactly as a retract on layer change leaves it.
             writer.lazy_lift(LiftType::NormalLift);
 
-            // First object point in slicing coordinates: a near-belt point (y ~= -z)
-            // so its transformed gantry Y is small (~1mm). The bogus origin lift, in
-            // contrast, would shear to machine Y ~= nominal_z.
+            // First object point in slicing coordinates: a near-belt point, so its
+            // transformed gantry Y is small (~1mm). The belt floor in slicing
+            // coordinates is z = tan(a)*y, so at 45 degrees near-belt means y ~= +z.
+            // The bogus origin lift, in contrast, shears to machine Y ~= nominal_z.
             const double nominal_z = 100.0;
-            std::string gcode = writer.travel_to_xyz(Vec3d(10.0, -(nominal_z - 1.0), nominal_z));
+            std::string gcode = writer.travel_to_xyz(Vec3d(10.0, nominal_z - 1.0, nominal_z));
 
             THEN("no emitted move flies up the gantry; machine Y stays near the part") {
                 double max_y = std::numeric_limits<double>::lowest();

@@ -44,15 +44,15 @@ Vec3d BeltGCodeWriter::to_machine_coords(const Vec3d &pos) const
     // (axis remap + frame shear/scale) are applied.
     Vec3d after_back = m_world_coordinates ? pos : m_belt_back_transform.apply(pos);
     Vec3d result     = apply_axis_remap(after_back);
-    Vec3d after_remap = result;
     // Step 3: Machine-frame transform (belt frame tilt) applied LAST so it acts
     // as a global linear transform on the placed coords.
     Vec3d final = m_machine_frame_transform.apply(result);
 
-    // [BELT-DEBUG] One-shot log per layer transition (i.e. when the input Z
-    // crosses an integer mm boundary) to keep the log volume manageable while
-    // still capturing one sample per ~5 layers.  Shows the full pipeline so
-    // Case A vs Case B can be compared step-by-step.
+#ifdef SLIC3R_BELT_DIAGNOSTIC_LOG
+    // One-shot log per layer transition (i.e. when the input Z crosses a 0.2mm
+    // boundary) to keep the log volume manageable while still capturing one sample
+    // per layer.  Shows the full pipeline so it can be compared step-by-step.
+    // Off by default: this runs for every emitted coordinate.
     static thread_local int s_last_logged_z = std::numeric_limits<int>::min();
     int z_bucket = static_cast<int>(std::floor(pos.z() * 5.0));  // every 0.2mm
     if (z_bucket != s_last_logged_z) {
@@ -60,11 +60,12 @@ Vec3d BeltGCodeWriter::to_machine_coords(const Vec3d &pos) const
         BOOST_LOG_TRIVIAL(trace) << "[BELT-DEBUG] to_machine_coords"
             << " slicer_in=(" << pos.x() << "," << pos.y() << "," << pos.z() << ")"
             << " after_back=(" << after_back.x() << "," << after_back.y() << "," << after_back.z() << ")"
-            << " after_remap=(" << after_remap.x() << "," << after_remap.y() << "," << after_remap.z() << ")"
+            << " after_remap=(" << result.x() << "," << result.y() << "," << result.z() << ")"
             << " final=(" << final.x() << "," << final.y() << "," << final.z() << ")"
             << " mft_active=" << m_machine_frame_transform.is_active()
             << " back_active=" << m_belt_back_transform.is_active();
     }
+#endif
     return final;
 }
 

@@ -2961,9 +2961,9 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         int ry = int(print.config().gcode_remap_y.value);
         int rz = int(print.config().gcode_remap_z.value);
         m_writer->set_axis_remap(rx, ry, rz);
-        BoundingBoxf bbox_bed(print.config().printable_area.values);
-        m_writer->set_build_volume_max(Vec3d(bbox_bed.max.x(), bbox_bed.max.y(),
-                                              print.config().printable_height.value));
+        // Same source as MachineFrameTransform::gcode_axis_remap(), so the writer's
+        // per-point Rev-mode mirror and the matrix form of the remap cannot disagree.
+        m_writer->set_build_volume_max(MachineFrameTransform::build_volume_max(print.config()));
     }
 
     // Build the FirstLayerPlane evaluator.  When inactive (non-belt printers

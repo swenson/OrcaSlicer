@@ -1144,31 +1144,9 @@ static Transform3d compute_belt_back_transform(const PrintConfig& cfg)
     const Transform3d mf_inv = mft.is_active() ? Transform3d(mft.transform().inverse())
                                                : Transform3d::Identity();
 
-    // Forward G-code axis remap as an affine matrix (out_i = sign * in[r_i % 3], plus a
-    // build-volume offset for Rev axes). This is the matrix form of the per-point
-    // GCodeWriter::apply_axis_remap (row convention: each OUTPUT axis selects an input
-    // axis + sign) and MUST stay in sync with it. The build-volume max matches what the
-    // writer is fed in GCode.cpp (printable_area max + printable_height). NB: this is the
-    // transpose of the column convention used by BeltTransformPipeline::build_preslice_remap
-    // — the two remaps are not interchangeable. (Follow-up: precompute this matrix once in
-    // GCodeWriter and share it with apply_axis_remap to remove the parallel encoding.)
-    Transform3d ar = Transform3d::Identity();
-    const int rr[3] = { int(cfg.gcode_remap_x.value), int(cfg.gcode_remap_y.value), int(cfg.gcode_remap_z.value) };
-    if (rr[0] != 0 || rr[1] != 1 || rr[2] != 2) {
-        BoundingBoxf bbox_bed(cfg.printable_area.values);
-        const Vec3d vmax(bbox_bed.max.x(), bbox_bed.max.y(), cfg.printable_height.value);
-        Matrix3d M = Matrix3d::Zero();
-        Vec3d    t = Vec3d::Zero();
-        for (int i = 0; i < 3; ++i) {
-            const int axis = rr[i] % 3;
-            if (rr[i] < 3)      M(i, axis) =  1.0;
-            else if (rr[i] < 6) M(i, axis) = -1.0;
-            else              { M(i, axis) = -1.0; t[i] = vmax[axis]; }
-        }
-        ar.linear()      = M;
-        ar.translation() = t;
-    }
-    const Transform3d ar_inv = ar.inverse();
+    // Forward G-code axis remap as an affine matrix, shared with the writer-side
+    // machine-frame transform so there is a single encoding of the remap.
+    const Transform3d ar_inv = MachineFrameTransform::gcode_axis_remap(cfg).inverse();
 
     Transform3d bf_inv = Transform3d::Identity();
     if (!cfg.gcode_back_transform.value)

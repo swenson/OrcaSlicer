@@ -18,6 +18,13 @@ namespace Slic3r {
 // axis (factor cot a) plus a 1/sin a scale on the gantry-height axis.  The expert
 // belt_frame_tilt_decouple flag lets the machine-frame angle differ from the
 // pre-slice rotation angle via belt_frame_tilt_angle.
+//
+// The tilt is expressed in the CARTESIAN frame the back-transform produces (where
+// the belt-feed and height axes are known from the tilt axis alone) and then
+// conjugated by the g-code axis remap, so it stays correct for any gcode_remap_*
+// combination.  Encoding the remapped axis roles directly instead is only
+// self-consistent at 45 degrees, where the error term cos(2a)/sin(a) vanishes; at
+// any other angle a non-conventional remap leaks in-layer motion into the belt axis.
 class MachineFrameTransform
 {
 public:
@@ -42,6 +49,20 @@ public:
     // G-code viewer can build the machine->model back-transform for the upright
     // ("designed") belt preview.
     const Transform3d& transform() const { return m_transform; }
+
+    // Build volume maximum (printable_area max + printable_height) — the vector the
+    // Rev-mode axis remap mirrors about.  Single source of truth for every call site
+    // that needs it (GCode.cpp feeds the same value to GCodeWriter::set_build_volume_max,
+    // so the writer's per-point remap and the matrix form below cannot disagree).
+    static Vec3d build_volume_max(const PrintConfig &config);
+
+    // Affine form of the gcode_remap_{x,y,z} axis remap: out_i = sign * in[r_i % 3],
+    // plus the build-volume offset for Rev axes.  Row convention — each OUTPUT axis
+    // selects an input axis + sign — and MUST stay in sync with the per-point
+    // GCodeWriter::apply_axis_remap (a test asserts the two agree for every enum value).
+    // NB: this is the transpose of the column convention used by
+    // BeltTransformPipeline::build_preslice_remap; the two remaps are not interchangeable.
+    static Transform3d gcode_axis_remap(const PrintConfig &config);
 
 private:
     bool        m_active            = false;

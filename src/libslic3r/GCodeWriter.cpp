@@ -40,6 +40,10 @@ bool GCodeWriter::has_axis_remap() const
     return m_remap_x != 0 || m_remap_y != 1 || m_remap_z != 2;
 }
 
+// Per-point form of the axis remap.  MachineFrameTransform::gcode_axis_remap() is the
+// matrix form of this same mapping (used by the machine-frame transform and the belt
+// preview); a test in tests/fff_print/test_gcodewriter.cpp asserts the two agree for
+// every RemapAxis value, so keep them in sync.
 Vec3d GCodeWriter::apply_axis_remap(const Vec3d &pos) const
 {
     if (!has_axis_remap())

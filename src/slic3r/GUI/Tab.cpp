@@ -5113,7 +5113,7 @@ void TabPrinter::build_fff()
         belt_og->append_single_option_line("belt_support_z_offset_mode");
         belt_og->append_single_option_line("belt_support_floor_mode");
 
-        // Machine-frame transform: the shear (tan) + scale (1/cos) that map
+        // Machine-frame transform: the shear (cot) + scale (1/sin) that map
         // Cartesian G-code into the printer's physical machine frame are derived
         // from the belt tilt angle.  Only the post-slice axis remap and the expert
         // decouple override are exposed here.
@@ -5128,7 +5128,7 @@ void TabPrinter::build_fff()
             }
             {
                 Line line = { L("Machine-frame tilt"),
-                              L("The machine-frame shear (tan) and scale (1/cos) are derived from "
+                              L("The machine-frame shear (cot) and scale (1/sin) are derived from "
                                 "the belt tilt angle.  Enable 'Decouple' to set an independent "
                                 "machine-frame angle when the physical gantry tilt differs from "
                                 "the slicing rotation.") };
